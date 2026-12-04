@@ -54,21 +54,81 @@ jobs:
           test -f android/app/build.gradle
           echo "Extract OK"
 
-      - name: Pin compatible Android library versions and fix Chaquopy import
+      - name: Fix Gradle plugin resolution, deps, and Chaquopy import
         shell: bash
         run: |
           set -euo pipefail
-          sed -i "s/androidx.core:core-ktx:1.19.1/androidx.core:core-ktx:1.15.0/" android/app/build.gradle
-          sed -i "s/com.squareup.okhttp3:okhttp:5.5.1/com.squareup.okhttp3:okhttp:4.12.0/" android/app/build.gradle
-          sed -i "s/androidx.webkit:webkit:1.18.0/androidx.webkit:webkit:1.12.1/" android/app/build.gradle
-          sed -i "s/androidx.work:work-runtime-ktx:2.12.0/androidx.work:work-runtime-ktx:2.9.1/" android/app/build.gradle
 
+          # settings.gradle: ensure mavenCentral is first for plugin markers
+          cat > android/settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  mavenCentral()
+                  google()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+              repositories {
+                  mavenCentral()
+                  google()
+              }
+          }
+          rootProject.name = 'KELVO-Exchange-Native'
+          include ':app'
+          EOF
+
+          # root build.gradle: classic buildscript classpath (more reliable than plugins DSL)
+          cat > android/build.gradle <<'EOF'
+          buildscript {
+              repositories {
+                  mavenCentral()
+                  google()
+              }
+              dependencies {
+                  classpath 'com.android.tools.build:gradle:8.7.3'
+                  classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.0.21'
+                  classpath 'com.chaquo.python:gradle:17.0.0'
+              }
+          }
+          EOF
+
+          # app/build.gradle: apply plugins the classic way
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/build.gradle')
+          text = p.read_text(encoding='utf-8')
+          # replace plugins {} block
+          import re
+          text2 = re.sub(
+              r"plugins\s*\{[^}]*\}",
+              "apply plugin: 'com.android.application'\n"
+              "apply plugin: 'org.jetbrains.kotlin.android'\n"
+              "apply plugin: 'com.chaquo.python'",
+              text,
+              count=1,
+              flags=re.S,
+          )
+          # pin deps for compileSdk 36
+          text2 = text2.replace('androidx.core:core-ktx:1.19.1', 'androidx.core:core-ktx:1.15.0')
+          text2 = text2.replace('com.squareup.okhttp3:okhttp:5.5.1', 'com.squareup.okhttp3:okhttp:4.12.0')
+          text2 = text2.replace('androidx.webkit:webkit:1.18.0', 'androidx.webkit:webkit:1.12.1')
+          text2 = text2.replace('androidx.work:work-runtime-ktx:2.12.0', 'androidx.work:work-runtime-ktx:2.9.1')
+          p.write_text(text2, encoding='utf-8')
+          print('app/build.gradle rewritten')
+          PY
+
+          # fix Chaquopy import package
           find android/app/src/main/java -name '*.kt' -print0 | xargs -0 sed -i \
             's/import com\.chaquo\.python\.AndroidPlatform/import com.chaquo.python.android.AndroidPlatform/g'
 
-          echo "Patched dependencies:"
-          grep -E "implementation " android/app/build.gradle || true
-          echo "AndroidPlatform imports:"
+          echo '--- settings.gradle ---'
+          cat android/settings.gradle
+          echo '--- root build.gradle ---'
+          cat android/build.gradle
+          echo '--- app plugins/deps head ---'
+          head -30 android/app/build.gradle
           grep -R "AndroidPlatform" android/app/src/main/java || true
 
       - name: Setup Java 17
@@ -90,10 +150,10 @@ jobs:
       - name: Accept licenses
         run: yes | sdkmanager --licenses >/dev/null || true
 
-      - name: Setup Gradle 8.13
+      - name: Setup Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.13"
+          gradle-version: "8.11.1"
 
       - name: Install test deps
         run: |
